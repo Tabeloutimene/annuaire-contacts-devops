@@ -1,0 +1,105 @@
+
+name: CI-CD Annuaire Contacts
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/tabeloutimene/annuaire-contacts-devops
+
+jobs:
+
+  # ETAPE 1 : BUILD
+  build:
+    name: Build - Docker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: Connexion a GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construire et publier l'image Docker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+
+  # ETAPE 2 : TEST
+  test:
+    name: Test - Pytest
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Installer les dependances
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Executer les tests
+        run: python -m pytest -v
+
+  # ETAPE 3 : DEPLOY
+  deploy:
+    name: Deploy - Docker
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Connexion a GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Telecharger l'image Docker
+        run: docker pull ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Demarrer le conteneur
+        run: |
+          docker volume create contacts_data
+          docker run -d \
+            --name annuaire-container \
+            -p 5000:5000 \
+            -v contacts_data:/app \
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Verifier que l'application repond
+        run: |
+          for i in {1..30}; do
+            if curl -fsS http://localhost:5000/ > /dev/null; then
+              echo "Application accessible sur le port 5000"
+              docker stop annuaire-container
+              docker rm annuaire-container
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs annuaire-container
+          exit 1
